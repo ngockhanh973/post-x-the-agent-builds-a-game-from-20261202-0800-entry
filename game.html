@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Deep Dive — one prompt game</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; padding: 0; background: #010812; overflow: hidden; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="sea" width="1080" height="1920"></canvas>
+<script>
+'use strict';
+// Deep Dive: a little diver with a flashlight in a pitch-dark ocean.
+// Collect glowing pearls (each one lights the water a little more),
+// dodge the eels. Arrows / WASD to swim. ?autoplay=1 plays itself.
+const cv = document.getElementById('sea');
+const ctx = cv.getContext('2d');
+const W = 1080, H = 1920;
+const AUTO = new URLSearchParams(location.search).get('autoplay') === '1';
+
+const G = {
+  phase: 'start', // start | play | over
+  score: 0,
+  best: 0,
+  light: 0.10,    // ambient light 0..1, grows with every pearl
+  time: 0,
+  overAt: 0,
+  pearls: [],
+  eels: [],
+  motes: [],
+  bubbles: [],
+  diver: { x: W / 2, y: H * 0.42, vx: 0, vy: 0, face: 1, kick: 0 },
+  keys: {},
+};
+
+function rnd(a, b) { return a + Math.random() * (b - a); }
+function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+function dist(ax, ay, bx, by) { const dx = ax - bx, dy = ay - by; return Math.hypot(dx, dy); }
+
+// ---- spawns ---------------------------------------------------------------
+function spawnPearl() {
+  const p = {
+    x: rnd(90, W - 90), y: rnd(300, H - 260),
+    r: rnd(15, 22), bob: rnd(0, Math.PI * 2), hue: Math.random(),
+  };
+  G.pearls.push(p);
+}
+function spawnEel() {
+  const fromLeft = Math.random() < 0.5;
+  G.eels.push({
+    x: fromLeft ? -260 : W + 260,
+    y: rnd(320, H - 320),
+    dir: fromLeft ? 1 : -1,
+    speed: rnd(1.5, 2.4),
+    len: rnd(200, 300),
+    wig: rnd(0, Math.PI * 2),
+    wigSpeed: rnd(0.05, 0.09),
+  });
+}
+function resetWorld() {
+  G.pearls = []; G.eels = []; G.bubbles = [];
+  for (let i = 0; i < 6; i++) spawnPearl();
+  for (let i = 0; i < 3; i++) spawnEel(); // off-screen; they swim in on their own
+  G.diver.x = W / 2; G.diver.y = H * 0.42;
+  G.diver.vx = 0; G.diver.vy = 0; G.diver.face = 1;
+  G.light = 0.10;
+}
+for (let i = 0; i < 90; i++) {
+  G.motes.push({ x: rnd(0, W), y: rnd(0, H), r: rnd(1, 3.2), s: rnd(0.1, 0.5), tw: rnd(0, 6) });
+}
+
+// ---- input ----------------------------------------------------------------
+addEventListener('keydown', (e) => {
+  G.keys[e.key.toLowerCase()] = true;
+  if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(e.key.toLowerCase())) e.preventDefault();
+  if (G.phase === 'start' && (e.key === 'Enter' || e.key === ' ')) startGame();
+  if (G.phase === 'over' && (e.key === 'r' || e.key === 'R' || e.key === 'Enter' || e.key === ' ')) startGame();
+});
+addEventListener('keyup', (e) => { G.keys[e.key.toLowerCase()] = false; });
+cv.addEventListener('pointerdown', () => {
+  if (G.phase === 'start' || G.phase === 'over') startGame();
+});
+
+function startGame() {
+  G.score = 0;
+  G.phase = 'play';
+  resetWorld();
+}
+
+// ---- autopilot ------------------------------------------------------------
+function autopilot() {
+  const d = G.diver;
+  // Nearest point on any eel body; fleeing from it beats chasing a pearl.
+  let fleeX = 0, fleeY = 0, fleeD = 1e9;
+  for (const e of G.eels) {
+    for (let s = 0; s <= 4; s++) {
+      const bx = e.x - e.dir * (s / 4) * e.len;
+      const by = e.y + Math.sin(e.wig - s * 0.9) * 26;
+      const dd = dist(d.x, d.y, bx, by);
+      if (dd < fleeD) { fleeD = dd; fleeX = bx; fleeY = by; }
+    }
+  }
+  let tx, ty;
+  if (fleeD < 340) {
+    // Run straight away from the closest eel point.
+    const dx = d.x - fleeX, dy = d.y - fleeY;
+    const m = Math.hypot(dx, dy) || 1;
+    tx = d.x + (dx / m) * 520;
+    ty = d.y + (dy / m) * 520;
+  } else {
+    // Nearest pearl is the target.
+    let best = null, bd = 1e9;
+    for (const p of G.pearls) {
+      const dd = dist(d.x, d.y, p.x, p.y);
+      if (dd < bd) { bd = dd; best = p; }
+    }
+    tx = best ? best.x : d.x;
+    ty = best ? best.y : d.y;
+  }
+  tx = clamp(tx, 60, W - 60);
+  ty = clamp(ty, 240, H - 130);
+  // Steer: fake keys toward the target point.
+  const k = G.keys;
+  k['arrowleft'] = k['a'] = tx < d.x - 24;
+  k['arrowright'] = k['d'] = tx > d.x + 24;
+  k['arrowup'] = k['w'] = ty < d.y - 24;
+  k['arrowdown'] = k['s'] = ty > d.y + 24;
+}
+
+// ---- update ---------------------------------------------------------------
+function update() {
+  G.time += 1;
+  const d = G.diver;
+  if (G.phase === 'play') {
+    if (AUTO) autopilot();
+    const k = G.keys;
+    const ax = (k['arrowright'] || k['d'] ? 1 : 0) - (k['arrowleft'] || k['a'] ? 1 : 0);
+    const ay = (k['arrowdown'] || k['s'] ? 1 : 0) - (k['arrowup'] || k['w'] ? 1 : 0);
+    d.vx += ax * 0.55; d.vy += ay * 0.55;
+    d.vx *= 0.94; d.vy *= 0.94;
+    d.x = clamp(d.x + d.vx, 60, W - 60);
+    d.y = clamp(d.y + d.vy, 240, H - 130);
+    if (Math.abs(d.vx) > 0.6) d.face = d.vx > 0 ? 1 : -1;
+    d.kick += Math.hypot(d.vx, d.vy) * 0.06;
+
+    // Pearls: bob, glow, collect.
+    for (let i = G.pearls.length - 1; i >= 0; i--) {
+      const p = G.pearls[i];
+      p.bob += 0.03;
+      if (dist(d.x, d.y, p.x, p.y + Math.sin(p.bob) * 8) < 58) {
+        G.pearls.splice(i, 1);
+        G.score += 10;
+        if (G.score > G.best) G.best = G.score;
+        G.light = clamp(G.light + 0.045, 0, 0.62);
+        for (let b = 0; b < 10; b++) G.bubbles.push({ x: d.x, y: d.y - 20, vx: rnd(-0.6, 0.6), vy: rnd(-2.4, -1), r: rnd(3, 8), life: 50 });
+        spawnPearl();
+      }
+    }
+    // Eels: swim, wiggle, respawn off-screen.
+    for (let ei = G.eels.length - 1; ei >= 0; ei--) {
+      const e = G.eels[ei];
+      e.x += e.dir * e.speed;
+      e.wig += e.wigSpeed;
+      if ((e.dir > 0 && e.x - e.len > W + 60) || (e.dir < 0 && e.x + e.len < -60)) {
+        G.eels.splice(ei, 1);
+        spawnEel();
+        continue;
+      }
+      // Collision: check a few points along the eel body.
+      for (let s = 0; s <= 4; s++) {
+        const bx = e.x - e.dir * (s / 4) * e.len;
+        const by = e.y + Math.sin(e.wig - s * 0.9) * 26;
+        if (dist(d.x, d.y, bx, by) < 34) { gameOver(); return; }
+      }
+    }
+    // Keep the pressure on: slowly add an eel as the score climbs.
+    const want = 3 + Math.floor(G.score / 100);
+    if (G.eels.length < want && Math.random() < 0.01) spawnEel();
+    // Bubbles rise and fade.
+    for (let i = G.bubbles.length - 1; i >= 0; i--) {
+      const b = G.bubbles[i];
+      b.x += b.vx; b.y += b.vy; b.life -= 1;
+      if (b.life <= 0 || b.y < 200) G.bubbles.splice(i, 1);
+    }
+    if (Math.random() < 0.05) G.bubbles.push({ x: d.x + rnd(-8, 8), y: d.y - 34, vx: rnd(-0.3, 0.3), vy: rnd(-1.4, -0.8), r: rnd(2, 5), life: 90 });
+  }
+  for (const m of G.motes) {
+    m.y -= m.s; m.tw += 0.02;
+    if (m.y < -6) { m.y = H + 6; m.x = rnd(0, W); }
+  }
+}
+
+function gameOver() {
+  G.phase = 'over';
+  G.overAt = G.time;
+  if (G.score > G.best) G.best = G.score;
+  if (AUTO) setTimeout(startGame, 900); // autopilot dives again for the camera
+}
+
+// ---- drawing -------------------------------------------------------------
+function drawBackground() {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#02101f');
+  g.addColorStop(0.55, '#010a18');
+  g.addColorStop(1, '#00040c');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+  // Faint god rays from the surface.
+  ctx.save();
+  ctx.globalAlpha = 0.05 + G.light * 0.10;
+  ctx.fillStyle = '#7fd4ff';
+  for (let i = 0; i < 4; i++) {
+    const x0 = 140 + i * 260 + Math.sin(G.time * 0.004 + i) * 30;
+    ctx.beginPath();
+    ctx.moveTo(x0, 0); ctx.lineTo(x0 + 120, 0);
+    ctx.lineTo(x0 + 320, H); ctx.lineTo(x0 - 60, H);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+  // Rocky seabed.
+  ctx.fillStyle = '#06121f';
+  ctx.beginPath();
+  ctx.moveTo(0, H - 90);
+  for (let x = 0; x <= W; x += 90) ctx.lineTo(x, H - 90 - Math.sin(x * 0.011 + 2) * 26 - 14);
+  ctx.lineTo(W, H); ctx.lineTo(0, H); ctx.closePath(); ctx.fill();
+  // Seaweed silhouettes, swaying.
+  ctx.strokeStyle = '#0a2a1e';
+  ctx.lineWidth = 9; ctx.lineCap = 'round';
+  for (let i = 0; i < 9; i++) {
+    const x = 60 + i * 118;
+    const sway = Math.sin(G.time * 0.02 + i * 1.7) * 22;
+    ctx.beginPath();
+    ctx.moveTo(x, H - 80);
+    ctx.quadraticCurveTo(x + sway * 0.4, H - 240, x + sway, H - 330 - (i % 3) * 40);
+    ctx.stroke();
+  }
+  // Drifting motes.
+  for (const m of G.motes) {
+    ctx.globalAlpha = 0.25 + 0.2 * Math.sin(m.tw);
+    ctx.fillStyle = '#9fd8ef';
+    ctx.beginPath(); ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawPearls() {
+  for (const p of G.pearls) {
+    const y = p.y + Math.sin(p.bob) * 8;
+    const glow = ctx.createRadialGradient(p.x, y, 2, p.x, y, 90);
+    const warm = p.hue > 0.5;
+    glow.addColorStop(0, warm ? 'rgba(255, 236, 170, 0.95)' : 'rgba(190, 240, 255, 0.95)');
+    glow.addColorStop(0.25, warm ? 'rgba(255, 214, 110, 0.35)' : 'rgba(140, 220, 255, 0.32)');
+    glow.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(p.x, y, 90, 0, Math.PI * 2); ctx.fill();
+    // Open shell.
+    ctx.fillStyle = '#274b63';
+    ctx.beginPath(); ctx.ellipse(p.x, y + 16, 34, 16, 0, 0, Math.PI); ctx.fill();
+    ctx.fillStyle = '#3d6f8e';
+    ctx.beginPath(); ctx.ellipse(p.x, y + 12, 34, 12, 0, Math.PI, 0); ctx.fill();
+    // The pearl itself.
+    const pg = ctx.createRadialGradient(p.x - 5, y - 6, 2, p.x, y, p.r);
+    pg.addColorStop(0, '#ffffff');
+    pg.addColorStop(0.6, warm ? '#ffe9a8' : '#cfeeff');
+    pg.addColorStop(1, warm ? '#d9a94f' : '#7fb8d8');
+    ctx.fillStyle = pg;
+    ctx.beginPath(); ctx.arc(p.x, y, p.r, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function drawEels() {
+  for (const e of G.eels) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    // Body as a tapering wavy line.
+    for (let s = 0; s < 12; s++) {
+      const t0 = s / 12, t1 = (s + 1) / 12;
+      const x0 = e.x - e.dir * t0 * e.len, y0 = e.y + Math.sin(e.wig - s * 0.55) * 26;
+      const x1 = e.x - e.dir * t1 * e.len, y1 = e.y + Math.sin(e.wig - (s + 1) * 0.55) * 26;
+      ctx.strokeStyle = '#0d1f16';
+      ctx.lineWidth = 26 * (1 - t0 * 0.55) + 4;
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+      ctx.strokeStyle = 'rgba(120, 220, 160, 0.25)';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(x0, y0 - 8); ctx.lineTo(x1, y1 - 8); ctx.stroke();
+    }
+    // Head + glowing eyes.
+    const hx = e.x + e.dir * 8, hy = e.y + Math.sin(e.wig) * 26;
+    ctx.fillStyle = '#0d1f16';
+    ctx.beginPath(); ctx.arc(hx, hy, 17, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#8dffb0';
+    ctx.beginPath(); ctx.arc(hx + e.dir * 6, hy - 6, 4, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(hx + e.dir * 6, hy + 6, 4, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawDiver() {
+  const d = G.diver;
+  ctx.save();
+  ctx.translate(d.x, d.y);
+  ctx.scale(d.face, 1);
+  // Flashlight cone — the heart of the shot.
+  const ang = Math.atan2(d.vy, Math.abs(d.vx) + 0.001) * 0.6;
+  ctx.save();
+  ctx.rotate(ang * 0.4);
+  const cone = ctx.createLinearGradient(28, 0, 560, 0);
+  cone.addColorStop(0, 'rgba(255, 244, 190, 0.55)');
+  cone.addColorStop(1, 'rgba(255, 244, 190, 0)');
+  ctx.fillStyle = cone;
+  ctx.beginPath();
+  ctx.moveTo(26, -14); ctx.lineTo(560, -150); ctx.lineTo(560, 150); ctx.lineTo(26, 14);
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+  // Bubbles already drawn in world space; fins kick.
+  const kick = Math.sin(d.kick) * 10;
+  ctx.fillStyle = '#e8b64c';
+  ctx.beginPath(); ctx.moveTo(-16, 6); ctx.lineTo(-44, -2 + kick); ctx.lineTo(-40, 12 + kick); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(-16, 12); ctx.lineTo(-44, 20 - kick); ctx.lineTo(-38, 26 - kick); ctx.closePath(); ctx.fill();
+  // Body + tank.
+  ctx.fillStyle = '#2f6db3';
+  ctx.beginPath(); ctx.ellipse(0, 2, 30, 20, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#c8d2dc';
+  ctx.beginPath(); ctx.ellipse(-8, -14, 12, 18, -0.3, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#8a97a3';
+  ctx.fillRect(-16, -30, 16, 6);
+  // Helmet + lamp.
+  ctx.fillStyle = '#f2f6f9';
+  ctx.beginPath(); ctx.arc(24, -6, 17, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#0a2536';
+  ctx.beginPath(); ctx.arc(30, -6, 9, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ffe9a8';
+  ctx.beginPath(); ctx.arc(38, -2, 5, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+function drawBubbles() {
+  for (const b of G.bubbles) {
+    ctx.globalAlpha = clamp(b.life / 50, 0, 0.8);
+    ctx.strokeStyle = '#cfeeff';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawHUD() {
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  ctx.font = '700 92px "DejaVu Sans", sans-serif';
+  ctx.fillText(String(G.score), W / 2, 130);
+  ctx.font = '700 40px "DejaVu Sans", sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.fillText('BEST  ' + G.best, W / 2, 190);
+  // Pearl count = light level, as a thin bar under the best score.
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  ctx.fillRect(W / 2 - 130, 214, 260, 8);
+  ctx.fillStyle = '#ffe9a8';
+  ctx.fillRect(W / 2 - 130, 214, 260 * (G.light / 0.62), 8);
+}
+
+function drawOverlay(title, lines, hint) {
+  ctx.fillStyle = 'rgba(1, 8, 18, 0.55)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 120px "DejaVu Sans", sans-serif';
+  ctx.fillText(title, W / 2, H * 0.40);
+  ctx.font = '400 46px "DejaVu Sans", sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  lines.forEach((ln, i) => ctx.fillText(ln, W / 2, H * 0.40 + 90 + i * 64));
+  ctx.font = '700 44px "DejaVu Sans", sans-serif';
+  ctx.fillStyle = '#ffe9a8';
+  ctx.fillText(hint, W / 2, H * 0.40 + 90 + lines.length * 64 + 70);
+}
+
+function draw() {
+  drawBackground();
+  if (G.phase !== 'start') {
+    drawPearls();
+    drawEels();
+    drawBubbles();
+    drawDiver();
+  }
+  // Darkness: everything outside the light stays black. The diver's lamp
+  // and the pearls punch holes in it; pearls collected raise the floor.
+  const dark = ctx.createRadialGradient(G.diver.x, G.diver.y, 60, G.diver.x, G.diver.y, 900);
+  const base = 0.94 - G.light * 0.55;
+  dark.addColorStop(0, 'rgba(0,0,0,0)');
+  dark.addColorStop(0.45, 'rgba(1,4,10,' + (base * 0.55).toFixed(3) + ')');
+  dark.addColorStop(1, 'rgba(1,4,10,' + base.toFixed(3) + ')');
+  ctx.fillStyle = dark;
+  ctx.fillRect(0, 0, W, H);
+  // Re-glow the pearls through the darkness so they stay beacons.
+  if (G.phase !== 'start') {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const p of G.pearls) {
+      const y = p.y + Math.sin(p.bob) * 8;
+      const glow = ctx.createRadialGradient(p.x, y, 2, p.x, y, 70);
+      glow.addColorStop(0, 'rgba(255, 230, 150, 0.5)');
+      glow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath(); ctx.arc(p.x, y, 70, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+  drawHUD();
+  if (G.phase === 'start') {
+    drawOverlay('DEEP DIVE', ['One prompt. One diver.', 'Collect the pearls. Dodge the eels.'], AUTO ? 'diving in…' : 'PRESS ENTER OR TAP TO DIVE');
+  } else if (G.phase === 'over') {
+    drawOverlay('THE EELS GOT YOU', ['Score  ' + G.score, 'Best  ' + G.best], AUTO ? 'diving again…' : 'PRESS R TO DIVE AGAIN');
+  }
+}
+
+function frame() {
+  update();
+  draw();
+  window.GAME_STATE = { phase: G.phase, score: G.score, best: G.best, time: G.time };
+  requestAnimationFrame(frame);
+}
+
+resetWorld();
+if (AUTO) setTimeout(startGame, 600);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

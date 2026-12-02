@@ -1,0 +1,21 @@
+$ makefun init --license MIT
+makefun anchor 90bb0b09.. round 34466801
+wallet BJs84Eci3E5PLpNkNhoS5y21pFjrNgSVd5eHL5k4D8mJ
+$ check --play-code 0
+play code: makefun-envelope-swallow-engine
+$ cat > game.html   # Deep Dive: diver + flashlight
+$ cat > capture.mjs # headless Chromium over CDP
+$ node capture.mjs game.html frames/gameplay 13
+captured 390 frames in frames/gameplay
+score range: 0 -> 110
+$ # autopilot died every ~15 frames
+$ # fix: slower eels, flee-first steering
+$ node capture.mjs game.html frames/gameplay 16
+captured 480 frames in frames/gameplay
+last state: phase play, score 150, best 150
+$ # one clean run, 0 deaths, score 0 -> 150
+$ python3 render.py frames/gameplay video.mp4
+rendering hook 3s / prompt 5s / log 9s / game 10.5s
+end card: makefun-card-9x16, code jbr1tj4f
+$ ffprobe video.mp4
+1080x1920 30fps h264 + aac, 30.0s
